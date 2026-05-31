@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Memos Dashboard</title>
+<script>document.write('<link rel="icon" href="' + location.protocol + '//' + location.hostname + ':5230/logo.webp">');</script>
+<style>
+  :root {
+    --surface-base: #1a1a1a;
+    --surface-elevated: #242424;
+    --surface-overlay: #2e2e2e;
+    --border-subtle: #333;
+    --border-default: #444;
+    --text-primary: #e8e8e8;
+    --text-secondary: #ccc;
+    --text-muted: #888;
+    --color-now: #e53935;
+    --color-now-glow: rgba(229, 57, 53, 0.15);
+    --color-event-bg: rgba(90, 140, 200, 0.22);
+    --color-event-border: rgba(100, 160, 220, 0.7);
+    --color-event-text: #dce8f4;
+    --hour-height: 64px;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    height: 100%;
+    overflow: hidden;
+    background: var(--surface-base);
+    color: var(--text-primary);
+    font-family: "SF Mono", "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
+  }
+
+  .dashboard {
+    display: flex;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  .panel-memos {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .panel-memos iframe {
+    width: 100%;
+    height: 100%;
+    border: none;
+  }
+
+  .resizer {
+    flex: 0 0 4px;
+    background: var(--border-subtle);
+    cursor: col-resize;
+    transition: background 0.15s ease;
+    z-index: 20;
+  }
+
+  .resizer:hover,
+  .resizer.active {
+    background: var(--text-muted);
+  }
+
+  .panel-calendar {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface-base);
+    min-width: 200px;
+  }
+
+  /* --- Header --- */
+  .cal-header {
+    padding: 14px 20px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+  }
+
+  .cal-header-date {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--text-primary);
+    text-transform: uppercase;
+  }
+
+  .cal-header-weekday {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-top: 3px;
+    letter-spacing: 0.05em;
+  }
+
+  /* --- Timeline --- */
+  .cal-timeline-wrap {
+    flex: 1;
+    overflow-y: auto;
+    position: relative;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-default) transparent;
+  }
+
+  .cal-timeline-wrap::-webkit-scrollbar { width: 6px; }
+  .cal-timeline-wrap::-webkit-scrollbar-track { background: transparent; }
+  .cal-timeline-wrap::-webkit-scrollbar-thumb {
+    background: var(--border-default);
+    border-radius: 3px;
+  }
+
+  .cal-timeline {
+    position: relative;
+    margin: 0 16px 0 56px;
+  }
+
+  /* Hour rows */
+  .cal-hour {
+    height: var(--hour-height);
+    border-top: 1px solid var(--border-subtle);
+    position: relative;
+  }
+
+  .cal-hour:last-child {
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .cal-hour-label {
+    position: absolute;
+    left: -48px;
+    top: -8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    width: 40px;
+    text-align: right;
+    user-select: none;
+    letter-spacing: 0.03em;
+  }
+
+  .cal-hour-half {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.03);
+  }
+
+  /* Events */
+  .cal-event {
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    background: var(--color-event-bg);
+    border-left: 3px solid var(--color-event-border);
+    border-radius: 3px;
+    padding: 5px 8px;
+    overflow: hidden;
+    cursor: pointer;
+    transition: background 0.15s ease;
+    z-index: 1;
+  }
+
+  .cal-event:hover {
+    background: rgba(100, 140, 180, 0.28);
+  }
+
+  .cal-event-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-event-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.3;
+  }
+
+  .cal-event-time {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+    letter-spacing: 0.02em;
+  }
+
+  .cal-event.compact .cal-event-time { display: none; }
+
+  /* Now indicator */
+  .cal-now {
+    position: absolute;
+    left: -8px;
+    right: 0;
+    z-index: 10;
+    pointer-events: none;
+    transition: top 0.5s ease;
+  }
+
+  .cal-now-line {
+    height: 2px;
+    background: var(--color-now);
+    box-shadow: 0 0 8px var(--color-now-glow), 0 0 20px var(--color-now-glow);
+  }
+
+  .cal-now-dot {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--color-now);
+    box-shadow: 0 0 6px rgba(229, 57, 53, 0.5);
+  }
+
+  .cal-now-label {
+    position: absolute;
+    right: 4px;
+    top: -17px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--color-now);
+    letter-spacing: 0.05em;
+  }
+
+  /* Empty state */
+  .cal-empty {
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--text-muted);
+    font-size: 12px;
+    letter-spacing: 0.03em;
+  }
+
+  /* Loading */
+  .cal-loading {
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+
+  .cal-loading::after {
+    content: "";
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border: 2px solid var(--border-default);
+    border-top-color: var(--text-secondary);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Meeting link popup */
+  .cal-popup-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.5);
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .cal-popup {
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-default);
+    border-radius: 8px;
+    padding: 20px 24px;
+    min-width: 280px;
+    max-width: 400px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  }
+
+  .cal-popup-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin-bottom: 4px;
+  }
+
+  .cal-popup-time {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-bottom: 14px;
+  }
+
+  .cal-popup-links {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .cal-popup-link {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    background: rgba(90, 140, 200, 0.15);
+    border: 1px solid rgba(100, 160, 220, 0.3);
+    border-radius: 6px;
+    color: var(--color-event-text);
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+
+  .cal-popup-link:hover {
+    background: rgba(90, 140, 200, 0.3);
+    border-color: rgba(100, 160, 220, 0.6);
+  }
+
+  .cal-popup-link-icon {
+    font-size: 16px;
+    flex-shrink: 0;
+  }
+
+  .cal-popup-link-label {
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cal-popup-gcal {
+    display: block;
+    text-align: center;
+    margin-top: 12px;
+    padding: 8px;
+    color: var(--text-muted);
+    font-size: 11px;
+    text-decoration: none;
+    border-radius: 4px;
+    transition: color 0.15s ease;
+  }
+
+  .cal-popup-gcal:hover {
+    color: var(--text-secondary);
+  }
+
+  .cal-event.has-meeting {
+    border-left-color: #4caf50;
+  }
+</style>
+</head>
+<body>
+<div class="dashboard">
+  <div class="panel-memos" id="panel-memos">
+    <iframe id="memos-frame"></iframe>
+  </div>
+  <div class="resizer" id="resizer"></div>
+  <div class="panel-calendar" id="panel-calendar">
+    <div class="cal-header">
+      <div class="cal-header-date" id="header-date"></div>
+      <div class="cal-header-weekday" id="header-weekday"></div>
+    </div>
+    <div class="cal-timeline-wrap" id="timeline-wrap">
+      <div class="cal-loading" id="cal-loading">loading</div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const START_HOUR = 7;
+  const END_HOUR = 22;
+  const TOTAL_HOURS = END_HOUR - START_HOUR;
+  const HOUR_PX = 64;
+  const REFRESH_MS = 60000; // 1 min
+  const NOW_UPDATE_MS = 60000; // 1 min
+
+  // Resolve memos URL on same host
+  const memosUrl = location.protocol + "//" + location.hostname + ":5230";
+  document.getElementById("memos-frame").src = memosUrl;
+
+  // --- Resizable panels ---
+  const STORAGE_KEY = "memos-dash-split";
+  const panelMemos = document.getElementById("panel-memos");
+  const panelCal = document.getElementById("panel-calendar");
+  const resizer = document.getElementById("resizer");
+
+  function applySplit(pct) {
+    pct = Math.max(30, Math.min(85, pct));
+    panelMemos.style.flex = "0 0 " + pct + "%";
+    panelCal.style.flex = "0 0 calc(" + (100 - pct) + "% - 4px)";
+  }
+
+  // Restore saved split
+  const saved = localStorage.getItem(STORAGE_KEY);
+  applySplit(saved ? parseFloat(saved) : 65);
+
+  (function initResizer() {
+    let dragging = false;
+
+    resizer.addEventListener("mousedown", function (e) {
+      e.preventDefault();
+      dragging = true;
+      resizer.classList.add("active");
+      // Disable iframe pointer events during drag
+      document.getElementById("memos-frame").style.pointerEvents = "none";
+    });
+
+    document.addEventListener("mousemove", function (e) {
+      if (!dragging) return;
+      const pct = (e.clientX / window.innerWidth) * 100;
+      applySplit(pct);
+    });
+
+    document.addEventListener("mouseup", function () {
+      if (!dragging) return;
+      dragging = false;
+      resizer.classList.remove("active");
+      document.getElementById("memos-frame").style.pointerEvents = "";
+      // Persist
+      const currentPct = (panelMemos.getBoundingClientRect().width / window.innerWidth) * 100;
+      localStorage.setItem(STORAGE_KEY, currentPct.toFixed(1));
+    });
+  })();
+
+  // Date display
+  const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
+  function updateHeader() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    document.getElementById("header-date").textContent = y + "." + m + "." + d;
+    document.getElementById("header-weekday").textContent = WEEKDAYS[now.getDay()] + "曜日";
+  }
+  updateHeader();
+
+  // Helpers
+  function toMinuteOfDay(isoStr) {
+    const d = new Date(isoStr);
+    return d.getHours() * 60 + d.getMinutes();
+  }
+
+  function minuteToY(minute) {
+    return ((minute - START_HOUR * 60) / 60) * HOUR_PX;
+  }
+
+  function formatTime(isoStr) {
+    const d = new Date(isoStr);
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  // Build timeline grid
+  function buildGrid() {
+    const wrap = document.getElementById("timeline-wrap");
+    wrap.innerHTML = "";
+
+    const timeline = document.createElement("div");
+    timeline.className = "cal-timeline";
+    timeline.id = "cal-timeline";
+    timeline.style.height = (TOTAL_HOURS * HOUR_PX) + "px";
+
+    for (let h = START_HOUR; h < END_HOUR; h++) {
+      const row = document.createElement("div");
+      row.className = "cal-hour";
+
+      const label = document.createElement("div");
+      label.className = "cal-hour-label";
+      label.textContent = String(h).padStart(2, "0") + ":00";
+      row.appendChild(label);
+
+      const half = document.createElement("div");
+      half.className = "cal-hour-half";
+      row.appendChild(half);
+
+      timeline.appendChild(row);
+    }
+
+    // Now indicator
+    const nowEl = document.createElement("div");
+    nowEl.className = "cal-now";
+    nowEl.id = "cal-now";
+    nowEl.innerHTML = '<div class="cal-now-dot"></div><div class="cal-now-line"></div><span class="cal-now-label" id="now-label"></span>';
+    timeline.appendChild(nowEl);
+
+    wrap.appendChild(timeline);
+    return timeline;
+  }
+
+  // Meeting link icon by service
+  function meetingIcon(label) {
+    if (/zoom/i.test(label)) return "\u{1F4F9}";
+    if (/meet/i.test(label)) return "\u{1F3A5}";
+    if (/teams/i.test(label)) return "\u{1F4BB}";
+    if (/webex/i.test(label)) return "\u{1F310}";
+    return "\u{1F517}";
+  }
+
+  // Show meeting link popup
+  function showMeetingPopup(ev) {
+    // Remove existing popup
+    var existing = document.querySelector(".cal-popup-overlay");
+    if (existing) existing.remove();
+
+    var overlay = document.createElement("div");
+    overlay.className = "cal-popup-overlay";
+
+    var popup = document.createElement("div");
+    popup.className = "cal-popup";
+
+    var titleEl = document.createElement("div");
+    titleEl.className = "cal-popup-title";
+    titleEl.textContent = ev.summary;
+    popup.appendChild(titleEl);
+
+    var timeEl = document.createElement("div");
+    timeEl.className = "cal-popup-time";
+    timeEl.textContent = formatTime(ev.start) + " – " + formatTime(ev.end);
+    popup.appendChild(timeEl);
+
+    var linksWrap = document.createElement("div");
+    linksWrap.className = "cal-popup-links";
+
+    ev.meetingLinks.forEach(function (link) {
+      var a = document.createElement("a");
+      a.className = "cal-popup-link";
+      a.href = link.url;
+      a.target = "_blank";
+      a.rel = "noopener";
+
+      var icon = document.createElement("span");
+      icon.className = "cal-popup-link-icon";
+      icon.textContent = meetingIcon(link.label);
+      a.appendChild(icon);
+
+      var label = document.createElement("span");
+      label.className = "cal-popup-link-label";
+      label.textContent = link.label;
+      a.appendChild(label);
+
+      a.addEventListener("click", function () {
+        overlay.remove();
+      });
+      linksWrap.appendChild(a);
+    });
+    popup.appendChild(linksWrap);
+
+    // Google Calendar link as fallback
+    if (ev.htmlLink) {
+      var gcal = document.createElement("a");
+      gcal.className = "cal-popup-gcal";
+      gcal.href = ev.htmlLink;
+      gcal.target = "_blank";
+      gcal.rel = "noopener";
+      gcal.textContent = "Google Calendar \u2197";
+      popup.appendChild(gcal);
+    }
+
+    overlay.appendChild(popup);
+    overlay.addEventListener("click", function (e) {
+      if (e.target === overlay) overlay.remove();
+    });
+    document.body.appendChild(overlay);
+  }
+
+  // Render events
+  function renderEvents(events, timeline) {
+    // Remove old events
+    timeline.querySelectorAll(".cal-event").forEach(el => el.remove());
+
+    if (!events || events.length === 0) return;
+
+    events.forEach(ev => {
+      const startMin = toMinuteOfDay(ev.start);
+      const endMin = toMinuteOfDay(ev.end);
+
+      // Skip events entirely outside visible range
+      const visStart = Math.max(startMin, START_HOUR * 60);
+      const visEnd = Math.min(endMin, END_HOUR * 60);
+      if (visStart >= visEnd) return;
+
+      const top = minuteToY(visStart);
+      const height = Math.max(minuteToY(visEnd) - top, 18);
+
+      const hasMeeting = ev.meetingLinks && ev.meetingLinks.length > 0;
+
+      const el = document.createElement("div");
+      el.className = "cal-event" + (height < 32 ? " compact" : "") + (hasMeeting ? " has-meeting" : "");
+      el.style.top = top + "px";
+      el.style.height = height + "px";
+
+      const title = document.createElement("div");
+      title.className = "cal-event-title";
+      title.textContent = ev.summary;
+      el.appendChild(title);
+
+      const time = document.createElement("div");
+      time.className = "cal-event-time";
+      time.textContent = formatTime(ev.start) + " – " + formatTime(ev.end);
+      el.appendChild(time);
+
+      el.addEventListener("click", function () {
+        if (hasMeeting) {
+          showMeetingPopup(ev);
+        } else if (ev.htmlLink) {
+          window.open(ev.htmlLink, "_blank");
+        }
+      });
+
+      timeline.appendChild(el);
+    });
+  }
+
+  // Update now indicator
+  function updateNow() {
+    const nowEl = document.getElementById("cal-now");
+    const nowLabel = document.getElementById("now-label");
+    if (!nowEl) return;
+
+    const now = new Date();
+    const minute = now.getHours() * 60 + now.getMinutes();
+    const minVisible = START_HOUR * 60;
+    const maxVisible = END_HOUR * 60;
+
+    if (minute < minVisible || minute > maxVisible) {
+      nowEl.style.display = "none";
+      return;
+    }
+
+    nowEl.style.display = "";
+    nowEl.style.top = minuteToY(minute) + "px";
+    nowLabel.textContent = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+  }
+
+  // Scroll to now
+  function scrollToNow() {
+    const wrap = document.getElementById("timeline-wrap");
+    const now = new Date();
+    const minute = now.getHours() * 60 + now.getMinutes();
+    const y = minuteToY(minute);
+    // Center the current time in the viewport
+    wrap.scrollTop = Math.max(0, y - wrap.clientHeight / 3);
+  }
+
+  // Fetch and render
+  let timeline = null;
+
+  async function refresh(force) {
+    try {
+      const url = force ? "/api/cal/today?refresh=true" : "/api/cal/today";
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(res.status);
+      const events = await res.json();
+
+      if (!timeline) {
+        timeline = buildGrid();
+      }
+      renderEvents(events, timeline);
+      updateNow();
+
+      // First load: scroll to now
+      if (!refresh._scrolled) {
+        refresh._scrolled = true;
+        requestAnimationFrame(scrollToNow);
+      }
+    } catch (err) {
+      console.error("Calendar fetch failed:", err);
+      if (!timeline) {
+        const wrap = document.getElementById("timeline-wrap");
+        wrap.innerHTML = '<div class="cal-empty">カレンダー接続エラー</div>';
+      }
+    }
+  }
+
+  // Init - force refresh on page load to bypass cache
+  refresh(true);
+  setInterval(refresh, REFRESH_MS);
+  setInterval(() => { updateNow(); updateHeader(); }, NOW_UPDATE_MS);
+})();
+</script>
+</body>
+</html>
