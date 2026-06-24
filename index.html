@@ -93,6 +93,14 @@
     letter-spacing: 0.05em;
   }
 
+  .cal-stale {
+    display: none;
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--color-now);
+    letter-spacing: 0.03em;
+  }
+
   /* --- Timeline --- */
   .cal-timeline-wrap {
     flex: 1;
@@ -357,6 +365,7 @@
     <div class="cal-header">
       <div class="cal-header-date" id="header-date"></div>
       <div class="cal-header-weekday" id="header-weekday"></div>
+      <div class="cal-stale" id="cal-stale"></div>
     </div>
     <div class="cal-timeline-wrap" id="timeline-wrap">
       <div class="cal-loading" id="cal-loading">loading</div>
@@ -644,19 +653,38 @@
 
   // Fetch and render
   let timeline = null;
+  let renderedDayKey = null; // local-day key of the events currently rendered
+
+  function todayKey() {
+    const n = new Date();
+    return n.getFullYear() + "-" + n.getMonth() + "-" + n.getDate();
+  }
+
+  function setStale(msg) {
+    const el = document.getElementById("cal-stale");
+    if (!el) return;
+    if (msg) {
+      el.textContent = msg;
+      el.style.display = "block";
+    } else {
+      el.style.display = "none";
+    }
+  }
 
   async function refresh(force) {
     try {
       const url = force ? "/api/cal/today?refresh=true" : "/api/cal/today";
       const res = await fetch(url);
-      if (!res.ok) throw new Error(res.status);
+      if (!res.ok) throw new Error("HTTP " + res.status);
       const events = await res.json();
 
       if (!timeline) {
         timeline = buildGrid();
       }
       renderEvents(events, timeline);
+      renderedDayKey = todayKey();
       updateNow();
+      setStale(null);
 
       // First load: scroll to now
       if (!refresh._scrolled) {
@@ -665,9 +693,17 @@
       }
     } catch (err) {
       console.error("Calendar fetch failed:", err);
-      if (!timeline) {
-        const wrap = document.getElementById("timeline-wrap");
-        wrap.innerHTML = '<div class="cal-empty">カレンダー接続エラー</div>';
+      // Never keep showing another day's events: clear the grid unless what is
+      // already rendered belongs to today (a transient blip mid-day).
+      if (!timeline || renderedDayKey !== todayKey()) {
+        if (!timeline) {
+          timeline = buildGrid();
+        }
+        renderEvents([], timeline);
+        renderedDayKey = null;
+        setStale("カレンダー接続エラー");
+      } else {
+        setStale("更新失敗 — 表示は最終取得時点");
       }
     }
   }

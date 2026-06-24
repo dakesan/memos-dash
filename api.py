@@ -5,19 +5,29 @@ import logging
 import re
 import subprocess
 import time
+from datetime import datetime, timedelta
 from html import unescape
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
 logger = logging.getLogger("uvicorn.error")
 
 app = FastAPI()
 
-# Simple in-memory cache
-_cache: dict = {"data": None, "expires": 0}
+# Simple in-memory cache, keyed by calendar day so a previous day's events are
+# never served from the cache or as a failure fallback.
+_cache: dict = {"data": None, "expires": 0, "day": None}
 CACHE_TTL = 60  # 1 minute
+
+
+class CalendarUnavailable(Exception):
+    """Raised when events cannot be fetched and no same-day cache is available."""
+
+# Calendar timezone
+_TZ = ZoneInfo("Asia/Tokyo")
 
 # Meeting URL patterns
 _MEETING_PATTERNS = [
@@ -80,22 +90,68 @@ def _extract_meeting_links(ev: dict) -> list[dict]:
 
 
 def _fetch_calendar_events() -> list[dict]:
-    """Fetch today's events from Google Calendar via gog CLI."""
+    """Fetch today's events from Google Calendar via gws CLI.
+
+    The cache is keyed by calendar day, so an entry from a previous day is never
+    returned. When gws fails we only fall back to cached data that belongs to
+    *today*; otherwise we raise CalendarUnavailable so the caller can surface an
+    error instead of silently showing the wrong day's events.
+    """
     now = time.time()
-    if _cache["data"] is not None and now < _cache["expires"]:
+    today = datetime.now(_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    day_key = today.date().isoformat()
+
+    if (
+        _cache["data"] is not None
+        and _cache["day"] == day_key
+        and now < _cache["expires"]
+    ):
         return _cache["data"]
 
-    result = subprocess.run(
-        ["gog", "calendar", "list", "--today", "-j", "--results-only"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    if result.returncode != 0:
-        logger.warning("gog failed (rc=%d): %s", result.returncode, result.stderr)
-        return _cache["data"] or []
+    def _fallback_or_raise(reason: str) -> list[dict]:
+        # Reuse cached data only when it is from today; never serve another day.
+        if _cache["data"] is not None and _cache["day"] == day_key:
+            logger.warning("%s; serving cached same-day data", reason)
+            return _cache["data"]
+        logger.warning("%s; no same-day cache available", reason)
+        raise CalendarUnavailable(reason)
 
-    events = json.loads(result.stdout)
+    params = json.dumps(
+        {
+            "calendarId": "primary",
+            "timeMin": today.isoformat(),
+            "timeMax": (today + timedelta(days=1)).isoformat(),
+            "singleEvents": True,
+            "orderBy": "startTime",
+        }
+    )
+
+    try:
+        result = subprocess.run(
+            ["gws", "calendar", "events", "list", "--params", params, "--format", "json"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return _fallback_or_raise("gws timed out after 30s")
+    except OSError as exc:
+        return _fallback_or_raise(f"gws could not be executed: {exc}")
+
+    if result.returncode != 0:
+        return _fallback_or_raise(
+            f"gws failed (rc={result.returncode}): {result.stderr.strip()}"
+        )
+
+    try:
+        raw = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        return _fallback_or_raise(f"gws returned invalid JSON: {exc}")
+    # gws may return either the raw Google API object {"items": [...]} or a bare list
+    if isinstance(raw, dict):
+        events = raw.get("items", raw.get("events", []))
+    else:
+        events = raw
 
     # Filter to timed events (exclude all-day events like workingLocation)
     timed_events = []
@@ -121,6 +177,7 @@ def _fetch_calendar_events() -> list[dict]:
 
     _cache["data"] = timed_events
     _cache["expires"] = now + CACHE_TTL
+    _cache["day"] = day_key
     return timed_events
 
 
@@ -129,7 +186,10 @@ def get_today_events(refresh: bool = False):
     """Return today's calendar events. Pass ?refresh=true to bypass cache."""
     if refresh:
         _cache["expires"] = 0
-    return _fetch_calendar_events()
+    try:
+        return _fetch_calendar_events()
+    except CalendarUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 # Serve index.html at root

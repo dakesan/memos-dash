@@ -12,3 +12,6 @@ wheels/
 # Secrets
 .env
 .env.local
+
+# Runtime logs
+*.log
