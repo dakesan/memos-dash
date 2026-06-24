@@ -572,6 +572,49 @@
     document.body.appendChild(overlay);
   }
 
+  // Assign side-by-side columns to events that overlap in time.
+  // Each item gets `cols` (number of columns in its overlap cluster) and `col`
+  // (its 0-based column index). `cols` equals the maximum overlap depth in the
+  // cluster, so non-overlapping events stay full width (cols === 1).
+  function assignColumns(items) {
+    const sorted = items.slice().sort(
+      (a, b) => a.startMin - b.startMin || a.endMin - b.endMin
+    );
+
+    let columns = [];      // end minute of the last event placed in each column
+    let cluster = [];      // items belonging to the current overlap cluster
+    let clusterEnd = -Infinity;
+
+    function flush() {
+      for (const it of cluster) it.cols = columns.length;
+      columns = [];
+      cluster = [];
+      clusterEnd = -Infinity;
+    }
+
+    for (const it of sorted) {
+      // A gap from everything seen so far closes the current cluster.
+      if (cluster.length && it.startMin >= clusterEnd) flush();
+
+      let placed = false;
+      for (let i = 0; i < columns.length; i++) {
+        if (columns[i] <= it.startMin) { // column is free at this start time
+          columns[i] = it.endMin;
+          it.col = i;
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        it.col = columns.length;
+        columns.push(it.endMin);
+      }
+      cluster.push(it);
+      clusterEnd = Math.max(clusterEnd, it.endMin);
+    }
+    flush();
+  }
+
   // Render events
   function renderEvents(events, timeline) {
     // Remove old events
@@ -579,6 +622,8 @@
 
     if (!events || events.length === 0) return;
 
+    // Collect events that intersect the visible range.
+    const items = [];
     events.forEach(ev => {
       const startMin = toMinuteOfDay(ev.start);
       const endMin = toMinuteOfDay(ev.end);
@@ -588,8 +633,19 @@
       const visEnd = Math.min(endMin, END_HOUR * 60);
       if (visStart >= visEnd) return;
 
-      const top = minuteToY(visStart);
-      const height = Math.max(minuteToY(visEnd) - top, 18);
+      items.push({ ev, startMin, endMin, visStart, visEnd, col: 0, cols: 1 });
+    });
+    if (items.length === 0) return;
+
+    assignColumns(items);
+
+    const PAD = 4; // px gutter on each side of the timeline
+    const GAP = 3; // px gap between side-by-side columns
+
+    items.forEach(item => {
+      const ev = item.ev;
+      const top = minuteToY(item.visStart);
+      const height = Math.max(minuteToY(item.visEnd) - top, 18);
 
       const hasMeeting = ev.meetingLinks && ev.meetingLinks.length > 0;
 
@@ -597,6 +653,16 @@
       el.className = "cal-event" + (height < 32 ? " compact" : "") + (hasMeeting ? " has-meeting" : "");
       el.style.top = top + "px";
       el.style.height = height + "px";
+
+      // Lay overlapping events out in equal-width columns. Single events keep
+      // the CSS default (left:4px / right:4px = full width).
+      if (item.cols > 1) {
+        const n = item.cols;
+        const colW = "((100% - " + (2 * PAD) + "px - " + ((n - 1) * GAP) + "px) / " + n + ")";
+        el.style.left = "calc(" + PAD + "px + " + item.col + " * (" + colW + " + " + GAP + "px))";
+        el.style.width = "calc(" + colW + ")";
+        el.style.right = "auto";
+      }
 
       const title = document.createElement("div");
       title.className = "cal-event-title";
