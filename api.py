@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import re
 import subprocess
 import time
@@ -28,6 +29,19 @@ class CalendarUnavailable(Exception):
 
 # Calendar timezone
 _TZ = ZoneInfo("Asia/Tokyo")
+
+GOG_ACCOUNT = os.environ.get("GOG_ACCOUNT", "ho@logomix.bio")
+# gog stores tokens in a file keyring; the unlock password lives in this file
+# so the systemd unit does not have to carry a copy of it.
+_GOG_KEYRING_PASSWORD_FILE = Path.home() / ".config/gogcli/keyring-password"
+
+
+def _gog_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env.setdefault("GOG_KEYRING_BACKEND", "file")
+    if "GOG_KEYRING_PASSWORD" not in env and _GOG_KEYRING_PASSWORD_FILE.is_file():
+        env["GOG_KEYRING_PASSWORD"] = _GOG_KEYRING_PASSWORD_FILE.read_text().strip()
+    return env
 
 # Meeting URL patterns
 _MEETING_PATTERNS = [
@@ -90,10 +104,10 @@ def _extract_meeting_links(ev: dict) -> list[dict]:
 
 
 def _fetch_calendar_events() -> list[dict]:
-    """Fetch today's events from Google Calendar via gws CLI.
+    """Fetch today's events from Google Calendar via gog CLI.
 
     The cache is keyed by calendar day, so an entry from a previous day is never
-    returned. When gws fails we only fall back to cached data that belongs to
+    returned. When gog fails we only fall back to cached data that belongs to
     *today*; otherwise we raise CalendarUnavailable so the caller can surface an
     error instead of silently showing the wrong day's events.
     """
@@ -116,38 +130,37 @@ def _fetch_calendar_events() -> list[dict]:
         logger.warning("%s; no same-day cache available", reason)
         raise CalendarUnavailable(reason)
 
-    params = json.dumps(
-        {
-            "calendarId": "primary",
-            "timeMin": today.isoformat(),
-            "timeMax": (today + timedelta(days=1)).isoformat(),
-            "singleEvents": True,
-            "orderBy": "startTime",
-        }
-    )
+    cmd = [
+        "gog", "calendar", "events", "primary",
+        "--from", today.isoformat(),
+        "--to", (today + timedelta(days=1)).isoformat(),
+        "--all-pages", "--json", "--no-input",
+        "--account", GOG_ACCOUNT,
+    ]
 
     try:
         result = subprocess.run(
-            ["gws", "calendar", "events", "list", "--params", params, "--format", "json"],
+            cmd,
             capture_output=True,
             text=True,
             timeout=30,
+            env=_gog_env(),
         )
     except subprocess.TimeoutExpired:
-        return _fallback_or_raise("gws timed out after 30s")
+        return _fallback_or_raise("gog timed out after 30s")
     except OSError as exc:
-        return _fallback_or_raise(f"gws could not be executed: {exc}")
+        return _fallback_or_raise(f"gog could not be executed: {exc}")
 
     if result.returncode != 0:
         return _fallback_or_raise(
-            f"gws failed (rc={result.returncode}): {result.stderr.strip()}"
+            f"gog failed (rc={result.returncode}): {result.stderr.strip()}"
         )
 
     try:
         raw = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
-        return _fallback_or_raise(f"gws returned invalid JSON: {exc}")
-    # gws may return either the raw Google API object {"items": [...]} or a bare list
+        return _fallback_or_raise(f"gog returned invalid JSON: {exc}")
+    # gog returns {"events": [...]}; also accept the raw API {"items": [...]} or a bare list
     if isinstance(raw, dict):
         events = raw.get("items", raw.get("events", []))
     else:
